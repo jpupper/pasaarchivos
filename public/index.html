@@ -6,7 +6,7 @@
 <title>PASAARCHIVOS — archivos en la red local</title>
 <meta name="description" content="Subí archivos sin límite de peso y bajalos desde cualquier equipo de la red local.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2306070b'/%3E%3Cpath d='M16 6v14m0 0-6-6m6 6 6-6M7 26h18' stroke='%2300d9ff' stroke-width='2.4' fill='none'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/styles.css?v=4">
+<link rel="stylesheet" href="/styles.css?v=5">
 </head>
 <body>
 <div class="fondo" aria-hidden="true"></div>
@@ -69,6 +69,32 @@
       <p class="linea-estado" id="status" role="status"></p>
     </section>
 
+
+    <section class="panel panel-red" aria-labelledby="titulo-red">
+      <div class="red-head">
+        <h2 id="titulo-red">Red local <em id="red-conteo"></em></h2>
+        <div class="red-acciones">
+          <span class="chip-mini" id="red-clientes">—</span>
+          <button type="button" id="btn-escanear">Escanear red</button>
+        </div>
+      </div>
+
+      <p class="red-estado" id="red-estado">Buscando dispositivos…</p>
+      <ul class="red-lista" id="red-lista"></ul>
+
+      <div class="chat">
+        <div class="chat-head">
+          <b>Chat de la red</b>
+          <input id="chat-nombre" placeholder="tu nombre" maxlength="20" autocomplete="off">
+        </div>
+        <div class="chat-log" id="chat-log" aria-live="polite"></div>
+        <form class="chat-form" id="chat-form">
+          <input id="chat-texto" placeholder="Escribí un mensaje y Enter…" maxlength="500" autocomplete="off">
+          <button type="submit">Enviar</button>
+        </form>
+      </div>
+    </section>
+
   </div>
 
   <footer class="pie">
@@ -78,6 +104,6 @@
 
 </div>
 
-<script src="/app.js?v=4"></script>
+<script src="/app.js?v=5"></script>
 </body>
 </html>

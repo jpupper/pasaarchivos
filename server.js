@@ -344,9 +344,156 @@ async function serveStatic(req, res, pathname) {
   stream.pipe(res);
 }
 
+
+/* --------------------------------------------------- red local + presencia */
+
+const child = require('child_process');
+
+const red = {
+  dispositivos: new Map(),   // ip -> { ip, mac, host, cliente, ultimoPing }
+  escaneando: false,
+  actualizado: 0,
+};
+const clientes = new Map();  // id -> { res, ip, nombre, ts }
+const chat = [];             // { id, autor, texto, ip, ts }
+let chatSeq = 0;
+
+function prefijoRed() {
+  const ip = lanIP();
+  return ip.split('.').slice(0, 3).join('.');
+}
+
+function leerArp() {
+  return new Promise((resolve) => {
+    const cmd = process.platform === 'win32' ? 'arp -a' : 'arp -an';
+    child.exec(cmd, { maxBuffer: 4 * 1024 * 1024, timeout: 20000 }, (err, out) => {
+      const lista = [];
+      if (err || !out) return resolve(lista);
+      const re = /(\d+\.\d+\.\d+\.\d+)\s+(?:[a-z0-9\-]+[:\s]+)?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})/g;
+      let m;
+      while ((m = re.exec(out))) {
+        const ip = m[1];
+        const mac = m[2].toLowerCase().replace(/:/g, '-');
+        if (/^(224|239|255)\./.test(ip)) continue;
+        if (mac === 'ff-ff-ff-ff-ff-ff') continue;
+        lista.push({ ip, mac });
+      }
+      resolve(lista);
+    });
+  });
+}
+
+function ping(ip) {
+  return new Promise((resolve) => {
+    const args = process.platform === 'win32'
+      ? ['-n', '1', '-w', '350', ip]
+      : ['-c', '1', '-W', '1', ip];
+    const p = child.spawn('ping', args, { windowsHide: true });
+    p.on('close', (code) => resolve(code === 0));
+    p.on('error', () => resolve(false));
+    setTimeout(() => { try { p.kill(); } catch (e) {} resolve(false); }, 1200);
+  });
+}
+
+async function barridoPing() {
+  const pre = prefijoRed();
+  const ips = [];
+  for (let i = 1; i <= 254; i++) ips.push(`${pre}.${i}`);
+  const tanda = 40;
+  for (let i = 0; i < ips.length; i += tanda) {
+    await Promise.all(ips.slice(i, i + tanda).map((ip) => ping(ip)));
+  }
+}
+
+function estadoRed() {
+  const lista = [...red.dispositivos.values()]
+    .filter((d) => d.mac)
+    .sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+  const conCliente = lista.filter((d) => d.cliente).length;
+  return {
+    total: lista.length,
+    conCliente,
+    escaneando: red.escaneando,
+    actualizado: red.actualizado,
+    // "cuántos hay conectados" = dispositivos vistos en el último barrido
+    dispositivos: lista,
+    clientesAbiertos: clientes.size,
+  };
+}
+
+function broadcast(evento) {
+  const data = `data: ${JSON.stringify(evento)}\n\n`;
+  for (const c of clientes.values()) {
+    try { c.res.write(data); } catch (e) { clientes.delete(c.id); }
+  }
+}
+
+function registrarVisto(req) {
+  try {
+    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (!ip || ip === '127.0.0.1' || ip === '::1' || !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return;
+    const prev = red.dispositivos.get(ip) || { ip, mac: '', host: '', cliente: false };
+    prev.visto = Date.now();
+    red.dispositivos.set(ip, prev);
+    red.actualizado = Date.now();
+  } catch (e) {}
+}
+
+async function escanearRed() {
+  if (red.escaneando) return;
+  red.escaneando = true;
+  broadcast({ tipo: 'red-escaneando', escaneando: true });
+  try {
+    await barridoPing();
+    const arp = await leerArp();
+    const ahora = Date.now();
+    const vistos = new Set();
+    for (const d of arp) {
+      vistos.add(d.ip);
+      const prev = red.dispositivos.get(d.ip);
+      red.dispositivos.set(d.ip, {
+        ip: d.ip,
+        mac: d.mac,
+        host: prev ? prev.host : '',
+        cliente: false,
+        visto: ahora,
+      });
+    }
+    // los que no aparecieron se descartan del listado activo
+    for (const ip of [...red.dispositivos.keys()]) {
+      const d = red.dispositivos.get(ip);
+      if (!vistos.has(ip) && (!d || Date.now() - (d.visto || 0) > 10 * 60 * 1000)) red.dispositivos.delete(ip);
+    }
+    // marcar quiénes tienen el cliente abierto (presencia SSE)
+    const ips = new Set();
+    for (const c of clientes.values()) if (c.ip) ips.add(c.ip);
+    for (const d of red.dispositivos.values()) {
+      d.cliente = ips.has(d.ip) || d.ip === lanIP();
+    }
+    red.actualizado = ahora;
+  } finally {
+    red.escaneando = false;
+    broadcast({ tipo: 'red', red: estadoRed() });
+  }
+}
+
+setInterval(() => { escanearRed().catch(() => {}); }, 45 * 1000);
+setTimeout(() => { escanearRed().catch(() => {}); }, 1500);
+
+
+function readJson(req) {
+  return new Promise((resolve) => {
+    let d = '';
+    req.on('data', (c) => { d += c; if (d.length > 1e6) d = d.slice(0, 1e6); });
+    req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch (e) { resolve({}); } });
+    req.on('error', () => resolve({}));
+  });
+}
+
 /* ------------------------------------------------------------------ router */
 
 async function route(req, res) {
+  registrarVisto(req);
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   const p = url.pathname;
   const m = req.method;
@@ -364,6 +511,68 @@ async function route(req, res) {
       count: files.length,
       bytes: files.reduce((a, f) => a + f.size, 0),
     });
+  }
+
+
+  /* ---------------- red local ---------------- */
+  if (p === '/api/red' && m === 'GET') {
+    return sendJson(res, 200, estadoRed());
+  }
+
+  if (p === '/api/red/escanear' && (m === 'POST' || m === 'GET')) {
+    escanearRed().catch(() => {});
+    return sendJson(res, 200, { ok: true, escaneando: true });
+  }
+
+  /* ---------------- eventos en vivo (SSE) ---------------- */
+  if (p === '/api/eventos' && m === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const id = 'c' + Math.random().toString(36).slice(2, 10);
+    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    clientes.set(id, { id, res, ip, nombre: '', ts: Date.now() });
+    res.write(`data: ${JSON.stringify({ tipo: 'hola', id, ip, red: estadoRed(), chat })}\n\n`);
+    broadcast({ tipo: 'red', red: estadoRed() });
+
+    const keep = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) {} }, 25000);
+    req.on('close', () => {
+      clearInterval(keep);
+      clientes.delete(id);
+      broadcast({ tipo: 'red', red: estadoRed() });
+    });
+    return;
+  }
+
+  /* ---------------- chat ---------------- */
+  if (p === '/api/chat' && m === 'GET') {
+    return sendJson(res, 200, { mensajes: chat });
+  }
+
+  if (p === '/api/chat' && m === 'POST') {
+    const cuerpo = await readJson(req);
+    const texto = String(cuerpo.texto || '').trim().slice(0, 800);
+    const autor = String(cuerpo.autor || '').trim().slice(0, 40) || 'anónimo';
+    if (!texto) return sendJson(res, 400, { error: 'mensaje vacío' });
+    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const msg = { id: ++chatSeq, autor, texto, ip, ts: Date.now() };
+    chat.push(msg);
+    while (chat.length > 250) chat.shift();
+    broadcast({ tipo: 'chat', mensaje: msg });
+    return sendJson(res, 200, { ok: true, mensaje: msg });
+  }
+
+  if (p === '/api/presencia' && m === 'POST') {
+    const cuerpo = await readJson(req);
+    const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    for (const c of clientes.values()) {
+      if (c.ip === ip && cuerpo.nombre) c.nombre = String(cuerpo.nombre).slice(0, 40);
+    }
+    broadcast({ tipo: 'red', red: estadoRed() });
+    return sendJson(res, 200, { ok: true });
   }
 
   if (p === '/api/files' && m === 'GET') {

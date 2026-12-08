@@ -591,3 +591,119 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('focus', () => refrescar(false));
 
 setInterval(refrescarFechas, 30000);
+
+
+/* =====================================================================
+   RED LOCAL + CHAT  (SSE, sin dependencias)
+   ===================================================================== */
+const $red = (id) => document.getElementById(id);
+
+const redUI = {
+  lista: $red('red-lista'),
+  conteo: $red('red-conteo'),
+  clientes: $red('red-clientes'),
+  estado: $red('red-estado'),
+  btn: $red('btn-escanear'),
+  log: $red('chat-log'),
+  form: $red('chat-form'),
+  texto: $red('chat-texto'),
+  nombre: $red('chat-nombre'),
+  miId: null,
+};
+
+let yoNombre = localStorage.getItem('pasa-nombre') || '';
+if (redUI.nombre) redUI.nombre.value = yoNombre;
+if (redUI.nombre) redUI.nombre.addEventListener('change', () => {
+  yoNombre = redUI.nombre.value.trim().slice(0, 20);
+  localStorage.setItem('pasa-nombre', yoNombre);
+  fetch('/api/presencia', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nombre: yoNombre }),
+  }).catch(() => {});
+});
+
+function pintarRed(red) {
+  if (!red) return;
+  const n = red.total || 0;
+  const c = red.conCliente || 0;
+  if (redUI.conteo) redUI.conteo.textContent = n ? `${n} dispositivos` : '';
+  if (redUI.clientes) {
+    redUI.clientes.textContent = `${c} con PASAARCHIVOS`;
+    redUI.clientes.classList.toggle('sin', c === 0);
+  }
+  if (redUI.estado) {
+    const cuando = red.actualizado ? new Date(red.actualizado).toLocaleTimeString() : '';
+    redUI.estado.textContent = red.escaneando
+      ? 'Escaneando la red…'
+      : `${n} dispositivos indexados · ${red.clientesAbiertos || 0} clientes abiertos${cuando ? ' · ' + cuando : ''}`;
+  }
+  if (!redUI.lista) return;
+  const devs = red.dispositivos || [];
+  if (!devs.length) {
+    redUI.lista.innerHTML = '<li><span class="off"></span><span class="txt">Sin dispositivos todavía</span></li>';
+    return;
+  }
+  redUI.lista.innerHTML = devs.map((d) => `
+    <li>
+      <span class="${d.cliente ? 'on' : 'off'}"></span>
+      <span class="txt">
+        <span class="ip">${d.ip}${d.yo ? ' <span class="yo">ESTA PC</span>' : ''}</span>
+        <span class="mac">${d.mac || ''}</span>
+      </span>
+    </li>`).join('');
+}
+
+function pintarMensaje(m) {
+  if (!redUI.log) return;
+  const div = document.createElement('div');
+  const hora = new Date(m.ts).toLocaleTimeString().slice(0, 5);
+  div.className = 'm' + (m.autor === yoNombre && yoNombre ? ' mio' : '');
+  div.innerHTML = `<span class="a">${(m.autor || 'anónimo').replace(/[<>&]/g, '')}</span>
+    <span class="h">${hora}</span><br>${(m.texto || '').replace(/[<>&]/g, '')}`;
+  redUI.log.appendChild(div);
+  redUI.log.scrollTop = redUI.log.scrollHeight;
+}
+
+function conectarEventos() {
+  let es;
+  try { es = new EventSource('/api/eventos'); } catch (e) { return; }
+  es.onmessage = (ev) => {
+    let d;
+    try { d = JSON.parse(ev.data); } catch (e) { return; }
+    if (d.tipo === 'hola') {
+      redUI.miId = d.id;
+      pintarRed(d.red);
+      if (redUI.log) redUI.log.innerHTML = '';
+      (d.chat || []).forEach(pintarMensaje);
+    }
+    if (d.tipo === 'red') pintarRed(d.red);
+    if (d.tipo === 'red-escaneando') {
+      if (redUI.estado) redUI.estado.textContent = 'Escaneando la red…';
+    }
+    if (d.tipo === 'chat') pintarMensaje(d.mensaje);
+  };
+  es.onerror = () => {
+    if (redUI.estado) redUI.estado.textContent = 'Reconectando con el servidor…';
+  };
+}
+
+if (redUI.btn) redUI.btn.addEventListener('click', () => {
+  if (redUI.estado) redUI.estado.textContent = 'Escaneando la red…';
+  fetch('/api/red/escanear', { method: 'POST' }).catch(() => {});
+});
+
+if (redUI.form) redUI.form.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const texto = (redUI.texto.value || '').trim();
+  if (!texto) return;
+  redUI.texto.value = '';
+  fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ texto, autor: yoNombre || 'anónimo' }),
+  }).catch(() => {});
+});
+
+fetch('/api/red').then((r) => r.json()).then(pintarRed).catch(() => {});
+conectarEventos();
